@@ -1,0 +1,13 @@
+{
+  "repo": "/private/tmp/cowtx-oss-stress-uM9Rzr",
+  "verify_cmd": "/Users/safiuddin/.gemini/antigravity/scratch/cowtx/.venv/bin/python -m pytest -q",
+  "initial_verify_ms": 7499.76,
+  "fork_4_total_ms": 47.84,
+  "node_modules_bin_symlinks": "not_present",
+  "committed_count": 4,
+  "failed_count": 0,
+  "batch_verify_runs": 1,
+  "batch_commit_ms": 7463.49,
+  "git_status_after": "",
+  "has_cowtx_trailers": true
+}

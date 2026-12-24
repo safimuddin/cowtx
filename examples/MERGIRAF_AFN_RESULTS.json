@@ -1,0 +1,11 @@
+{
+  "total_cases": 24,
+  "git_merge_file_fp_conflicts": 12,
+  "mergiraf_fp_conflicts": 4,
+  "mergiraf_silent_afns_before_verify": 8,
+  "cowtx_escaped_afns_after_verify": 0,
+  "git_merge_file_median_ms": 9.37,
+  "git_merge_file_p95_ms": 10.2,
+  "mergiraf_median_ms": 22.14,
+  "mergiraf_p95_ms": 40.66
+}

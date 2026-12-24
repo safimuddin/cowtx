@@ -1,0 +1,36 @@
+{
+  "1_hot_reload_server": {
+    "passed": true,
+    "seen_versions": [
+      "v1",
+      "v2",
+      "v3",
+      "v4",
+      "v5"
+    ],
+    "errors": []
+  },
+  "2_human_git_index_safety": {
+    "passed": true,
+    "staged_after": "human_notes.md",
+    "has_trailer": true
+  },
+  "3_messy_symlinks_and_caches": {
+    "passed": true
+  },
+  "4_human_toctou_during_verify": {
+    "passed": true,
+    "status": "CONFLICT",
+    "conflict_files": [
+      "apps/api/service.py"
+    ]
+  },
+  "5_batch_bisect_with_broken_agent": {
+    "passed": true,
+    "committed": 3,
+    "failed": 1,
+    "bisections": 2,
+    "verify_runs": 5,
+    "host_pytest_green": true
+  }
+}

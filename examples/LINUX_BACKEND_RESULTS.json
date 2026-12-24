@@ -1,0 +1,14 @@
+{
+  "mode": "overlayfs",
+  "platform": "linux",
+  "agents": 4,
+  "backends": [
+    "copy_fallback",
+    "copy_fallback",
+    "copy_fallback",
+    "copy_fallback"
+  ],
+  "median_ms": 299.41,
+  "total_ms": 1186.08,
+  "worktree_total_ms": 1169.56
+}

@@ -1,0 +1,78 @@
+{
+  "platform": "darwin",
+  "python": "3.12.16",
+  "realistic_monorepo": {
+    "dep_files": 25000,
+    "approx_dep_mb": 45.8,
+    "tracked_src_files": 200,
+    "agents": 4,
+    "backend": "apfs_clonefile",
+    "cowtx_total_ms": 1105.84,
+    "cowtx_avg_fork_ms": 276.46,
+    "cowtx_clonefile_median_ms": 234.25,
+    "cowtx_per_fork_clone_ms": [
+      235.996,
+      223.973,
+      232.501,
+      236.869
+    ],
+    "cowtx_logical_du_kb": 403888,
+    "cowtx_physical_df_delta_kb": 29624,
+    "worktree_total_ms": 16348.76,
+    "worktree_avg_fork_ms": 4087.19,
+    "worktree_per_fork_ms": [
+      4113.95,
+      4085.88,
+      4096.54,
+      4052.36
+    ],
+    "worktree_logical_du_kb": 403248,
+    "speedup_x": 14.78
+  },
+  "multi_agent_scaling": [
+    {
+      "agents": 1,
+      "individual_ms": 310.6,
+      "individual_committed": 1,
+      "individual_retries": 0,
+      "sqlite_busy_errors": 0,
+      "batch_ms": 307.7,
+      "batch_committed": 1,
+      "batch_verify_runs": 1,
+      "batch_speedup_vs_indiv_x": 1.01
+    },
+    {
+      "agents": 2,
+      "individual_ms": 639.8,
+      "individual_committed": 2,
+      "individual_retries": 1,
+      "sqlite_busy_errors": 0,
+      "batch_ms": 347.8,
+      "batch_committed": 2,
+      "batch_verify_runs": 1,
+      "batch_speedup_vs_indiv_x": 1.84
+    },
+    {
+      "agents": 4,
+      "individual_ms": 1399.5,
+      "individual_committed": 4,
+      "individual_retries": 6,
+      "sqlite_busy_errors": 0,
+      "batch_ms": 418.5,
+      "batch_committed": 4,
+      "batch_verify_runs": 1,
+      "batch_speedup_vs_indiv_x": 3.34
+    },
+    {
+      "agents": 8,
+      "individual_ms": 3278.5,
+      "individual_committed": 8,
+      "individual_retries": 28,
+      "sqlite_busy_errors": 0,
+      "batch_ms": 555.5,
+      "batch_committed": 8,
+      "batch_verify_runs": 1,
+      "batch_speedup_vs_indiv_x": 5.9
+    }
+  ]
+}

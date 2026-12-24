@@ -1,0 +1,42 @@
+{
+  "platform": "darwin",
+  "python": "3.12.16",
+  "experiment_1": {
+    "experiment": "4_agent_parallel_fork_speed",
+    "files_in_deps": 2000,
+    "approx_deps_mb": 150.0,
+    "backend": "apfs_clonefile",
+    "cowtx_4_forks_ms": 154.59,
+    "cowtx_avg_fork_ms": 38.65,
+    "cowtx_per_fork_clone_ms": [
+      13.981,
+      13.749,
+      19.295,
+      14.726
+    ],
+    "cowtx_reported_disk_kb": 642096,
+    "git_worktree_4_forks_ms": 1489.19,
+    "git_worktree_avg_fork_ms": 372.3,
+    "git_worktree_reported_disk_kb": 640832,
+    "speedup_x": 9.63
+  },
+  "experiment_2": {
+    "experiment": "silent_cross_file_semantic_conflict",
+    "agent_a_local_pytest_exit": 0,
+    "agent_b_local_pytest_exit": 0,
+    "agent_a_commit_status": "COMMITTED",
+    "agent_a_new_epoch": 1,
+    "agent_b_commit_status": "VERIFY_FAILED",
+    "agent_b_verify_exit_code": 1,
+    "caught_type_error": true,
+    "host_untouched": true,
+    "host_pytest_after_exit": 0
+  },
+  "experiment_3": {
+    "experiment": "ast_test_tampering_gate",
+    "agent_c_commit_status": "POLICY_REJECTED",
+    "policy_reason": "Test tampering detected in tests/test_tax.py: assertion/pytest.raises count decreased (1 -> 0)",
+    "host_untouched": true,
+    "host_pytest_after_exit": 0
+  }
+}

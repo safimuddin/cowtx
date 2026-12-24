@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cowtx"
+version = "0.3.0"
+description = "Zero-daemon Copy-on-Write transactional workspace and semantic merge gate for parallel coding agents."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["cow", "apfs", "clonefile", "mvcc", "git", "mcp", "coding-agents", "claude-code", "codex", "cursor"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.scripts]
+cowtx = "cowtx.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/safimuddin/cowtx"
+Repository = "https://github.com/safimuddin/cowtx"
+Issues = "https://github.com/safimuddin/cowtx/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cowtx"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
