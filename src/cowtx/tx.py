@@ -19,12 +19,15 @@ from typing import Iterator, Literal
 
 from cowtx.cow import (
     TreeDiff,
+    assert_within,
     atomic_swap_dirs,
     cow_clone_tree,
     diff_trees,
     fast_git_dirty_signature,
     files_equal_fast,
     load_include_patterns,
+    validate_identifier,
+    validate_rel_path,
 )
 from cowtx.gate import (
     check_ast_test_tampering,
@@ -113,7 +116,12 @@ def resolve_state_root(repo_root: Path, state_root: Path | None = None) -> Path:
     """
     resolved_repo = Path(repo_root).resolve()
     if state_root is not None:
-        return Path(state_root).resolve()
+        resolved_state = Path(state_root).resolve()
+        if resolved_state == resolved_repo or resolved_state.is_relative_to(resolved_repo):
+            raise ValueError(
+                f"state_root ({resolved_state}) must not be nested inside repo_root ({resolved_repo})"
+            )
+        return resolved_state
 
     digest = hashlib.sha256(os.fsencode(resolved_repo)).hexdigest()
     sha16 = digest[:16]
@@ -150,6 +158,7 @@ def _exclude_from_time_machine(state_root: Path) -> None:
                 "-w",
                 "com.apple.metadata:com_apple_backup_excludeItem",
                 "com.apple.backupd",
+                "--",
                 str(state_root),
             ],
             capture_output=True,
@@ -193,6 +202,30 @@ def _git_current_branch(repo_root: Path) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.strip() or None
+
+
+def _check_no_escaping_parents(root: Path, rel: str) -> None:
+    """Reject if any intermediate parent directory inside ``root`` is an escaping symlink."""
+    norm = validate_rel_path(rel)
+    resolved_root = Path(os.path.realpath(root))
+    cur = root
+    for part in norm.split("/")[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            target = Path(os.path.realpath(cur))
+            if not (target == resolved_root or target.is_relative_to(resolved_root)):
+                raise ValueError(
+                    f"Intermediate directory symlink escapes root: {cur} -> {target}"
+                )
+
+
+def _symlink_escapes_root(link_path: Path, root: Path) -> bool:
+    """Return True if symlink ``link_path`` resolves outside ``root``."""
+    resolved_root = Path(os.path.realpath(root))
+    raw_target = os.readlink(link_path)
+    candidate = Path(raw_target) if os.path.isabs(raw_target) else (link_path.parent / raw_target)
+    resolved_target = Path(os.path.realpath(candidate))
+    return not (resolved_target == resolved_root or resolved_target.is_relative_to(resolved_root))
 
 
 def _copy_entry(src: Path, dst: Path) -> None:
@@ -248,19 +281,28 @@ def _run_three_way_merge(
             [
                 "mergiraf",
                 "merge",
+                "-o",
+                str(staged_file),
+                "--",
                 str(base_file),
                 str(host_file),
                 str(fork_file),
-                "-o",
-                str(staged_file),
             ],
             capture_output=True,
             text=False,
         )
         return proc.returncode == 0
 
+    # Absolute paths guarantee filenames starting with '-' cannot be parsed as flags.
     proc = subprocess.run(
-        ["git", "merge-file", "-p", str(host_file), str(base_file), str(fork_file)],
+        [
+            "git",
+            "merge-file",
+            "-p",
+            str(host_file.resolve()),
+            str(base_file.resolve()),
+            str(fork_file.resolve()),
+        ],
         capture_output=True,
         text=False,
     )
@@ -434,7 +476,11 @@ class TransactionManager:
     @contextmanager
     def _commit_lock(self) -> Iterator[None]:
         self.state_root.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "a+") as lock_fp:
+        os.chmod(self.state_root, 0o700)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(self.lock_path), flags, 0o600)
+        os.chmod(self.lock_path, 0o600)
+        with os.fdopen(fd, "a+") as lock_fp:
             fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
             try:
                 yield
@@ -463,11 +509,16 @@ class TransactionManager:
     def init(self) -> Path:
         """Initialize state root, Time Machine exclusion, SQLite WAL ledger, and ``epoch_0``."""
         with self._commit_lock():
-            self.snapshots_dir.mkdir(parents=True, exist_ok=True)
-            self.forks_dir.mkdir(parents=True, exist_ok=True)
-            self.staging_dir.mkdir(parents=True, exist_ok=True)
-            self.backup_dir.mkdir(parents=True, exist_ok=True)
-            self.conflicts_dir.mkdir(parents=True, exist_ok=True)
+            for d in (
+                self.state_root,
+                self.snapshots_dir,
+                self.forks_dir,
+                self.staging_dir,
+                self.backup_dir,
+                self.conflicts_dir,
+            ):
+                d.mkdir(parents=True, exist_ok=True)
+                os.chmod(d, 0o700)
             _exclude_from_time_machine(self.state_root)
             self.ledger.init_schema(self.repo_root, self.state_root)
             epoch_0 = self._epoch_path(0)
@@ -498,6 +549,7 @@ class TransactionManager:
 
     def fork(self, agent_id: str = "agent") -> ForkReceipt:
         """Create an isolated CoW fork from the current workspace state."""
+        validate_identifier(agent_id, "agent_id")
         self._ensure_initialized()
         with self._commit_lock():
             current_epoch = self.ledger.get_current_epoch()
@@ -535,6 +587,7 @@ class TransactionManager:
 
     def diff(self, tx_id: str) -> TreeDiff:
         """Return the ``TreeDiff`` between a transaction's base snapshot and its fork."""
+        validate_identifier(tx_id, "tx_id")
         tx = self.ledger.get_tx(tx_id)
         if tx is None:
             raise KeyError(f"Unknown transaction id: {tx_id}")
@@ -573,13 +626,16 @@ class TransactionManager:
                     backed_up.append(rel)
 
             for rel in delta.added:
+                _check_no_escaping_parents(self.repo_root, rel)
                 _copy_entry(staging_path / rel, self.repo_root / rel)
                 created.append(rel)
 
             for rel in delta.modified:
+                _check_no_escaping_parents(self.repo_root, rel)
                 _copy_entry(staging_path / rel, self.repo_root / rel)
 
             for rel in delta.deleted:
+                _check_no_escaping_parents(self.repo_root, rel)
                 _remove_entry(self.repo_root / rel)
 
             self.ledger.set_promotion_journal(
@@ -689,6 +745,14 @@ class TransactionManager:
         max_retries: int = 3,
     ) -> CommitResult:
         """3-epoch decoupled optimistic MVCC commit with host-drift guard and anti-tampering gates."""
+        validate_identifier(tx_id, "tx_id")
+        if atomic_dir_swap:
+            rr = self.repo_root.resolve()
+            sr = self.state_root.resolve()
+            if rr == Path("/") or rr == Path.home().resolve() or sr.is_relative_to(rr):
+                raise ValueError(
+                    f"Refusing --atomic-dir-swap on unsafe repo_root: {rr}"
+                )
         self._ensure_initialized()
         staging_path = self.staging_dir / tx_id
 
@@ -723,6 +787,31 @@ class TransactionManager:
             snapshot_mtime_ns=base_mtime_ns,
         )
         fork_changed = fork_diff.all_changed()
+
+        # Security Gate 0: Reject escaping symlinks and path traversal in fork changes.
+        for rel in fork_diff.added + fork_diff.modified:
+            try:
+                validate_rel_path(rel)
+                _check_no_escaping_parents(fork_path, rel)
+                candidate = fork_path / rel
+                if candidate.is_symlink() and _symlink_escapes_root(candidate, fork_path):
+                    raise ValueError(f"Symlink '{rel}' escapes workspace root")
+            except ValueError as exc:
+                reason = f"Security policy rejected '{rel}': {exc}"
+                self._finish_tx(
+                    tx_id,
+                    "POLICY_REJECTED",
+                    changed_files=fork_changed,
+                    verify_cmd=verify_cmd,
+                    verify_output=reason,
+                )
+                return CommitResult(
+                    tx_id=tx_id,
+                    status="POLICY_REJECTED",
+                    policy_reason=reason,
+                    verify_output=reason,
+                    host_untouched=True,
+                )
 
         # Static Policy Gate 1a: Protected globs.
         if protect_globs:
@@ -1124,6 +1213,7 @@ class TransactionManager:
         safely inspect or PR a failed/conflicted/active transaction.
         Returns ``(branch_name, commit_sha)``.
         """
+        validate_identifier(tx_id, "tx_id")
         self._ensure_initialized()
         tx = self.ledger.get_tx(tx_id)
         if tx is None:
@@ -1236,7 +1326,8 @@ class TransactionManager:
                 tmp_index.unlink()
 
     def abort(self, tx_id: str) -> TxRecord:
-        """Abort an active transaction and delete its fork directory."""
+        """Abort an active transaction and delete its fork directory safely."""
+        validate_identifier(tx_id, "tx_id")
         self._ensure_initialized()
         with self._commit_lock():
             tx = self.ledger.get_tx(tx_id)
@@ -1244,7 +1335,8 @@ class TransactionManager:
                 raise KeyError(f"Unknown transaction id: {tx_id}")
             self.ledger.transition_tx(tx_id, "ABORTED")
             fork_path = Path(tx.fork_path)
-            if fork_path.exists():
+            if fork_path.exists() and not fork_path.is_symlink():
+                assert_within(fork_path, self.forks_dir)
                 shutil.rmtree(fork_path)
             updated = self.ledger.get_tx(tx_id)
             assert updated is not None
@@ -1290,7 +1382,8 @@ class TransactionManager:
                     active_epochs.add(tx.base_epoch)
                 else:
                     fp = Path(tx.fork_path)
-                    if fp.exists():
+                    if fp.exists() and not fp.is_symlink():
+                        assert_within(fp, self.forks_dir)
                         shutil.rmtree(fp)
                         removed_forks += 1
 

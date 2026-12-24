@@ -7,6 +7,7 @@ import errno
 import fcntl
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -15,6 +16,74 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def validate_identifier(value: str, label: str = "identifier") -> str:
+    """Enforce ``^[a-zA-Z0-9_-]{1,64}$`` on IDs (``tx_id``, ``agent_id``)."""
+    if not isinstance(value, str) or not SAFE_ID_RE.match(value):
+        raise ValueError(
+            f"Invalid {label}: {value!r} (must match ^[a-zA-Z0-9_-]{{1,64}}$)"
+        )
+    return value
+
+
+def validate_rel_path(rel_path: str) -> str:
+    """Reject empty paths, NUL bytes, absolute paths, and ``..`` traversal segments."""
+    if not rel_path or "\x00" in rel_path:
+        raise ValueError(f"Invalid relative path: {rel_path!r}")
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("/"):
+        raise ValueError(f"Absolute path not permitted: {rel_path!r}")
+    parts = norm.split("/")
+    if any(p == ".." for p in parts):
+        raise ValueError(f"Path traversal not permitted: {rel_path!r}")
+    return norm
+
+
+def assert_within(path: Path, root: Path) -> Path:
+    """Verify canonical ``path`` resolves inside canonical ``root``."""
+    resolved_root = Path(os.path.realpath(root))
+    resolved_path = Path(os.path.realpath(path))
+    if not (resolved_path == resolved_root or resolved_path.is_relative_to(resolved_root)):
+        raise ValueError(f"Path escapes root directory: {path} (root={root})")
+    return resolved_path
+
+
+def _check_no_nul(path: Path) -> None:
+    if "\x00" in str(path):
+        raise ValueError(f"Path contains NUL byte: {path!r}")
+
+
+def _get_clonefile_fn():
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = libc.clonefile
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    fn.restype = ctypes.c_int
+    return fn
+
+
+def _get_renamex_np_fn():
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = libc.renamex_np
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    return fn
+
+
+def _get_renameat2_fn():
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = libc.renameat2
+    fn.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    fn.restype = ctypes.c_int
+    return fn
 
 CloneBackend = Literal["apfs_clonefile", "linux_ficlone", "linux_overlayfs", "copy_fallback"]
 
@@ -83,10 +152,9 @@ def _count_entries(root: Path) -> int:
 
 def _clone_darwin(src: Path, dst: Path) -> CloneResult | None:
     """Attempt a single atomic macOS APFS ``clonefile(2)`` syscall with ``CLONE_NOFOLLOW``."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    clonefile = libc.clonefile
-    clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
-    clonefile.restype = ctypes.c_int
+    _check_no_nul(src)
+    _check_no_nul(dst)
+    clonefile = _get_clonefile_fn()
 
     t0 = time.perf_counter()
     rc = clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW)
@@ -197,24 +265,36 @@ def _clone_copy_fallback(src: Path, dst: Path) -> CloneResult:
     )
 
 
+def _build_overlayfs_opts(src: Path, upper: Path, work: Path) -> str:
+    """Build OverlayFS mount options, rejecting delimiter injection (``','`` / ``':'``)."""
+    for p in (src, upper, work):
+        s = str(p)
+        if "\x00" in s or "," in s or ":" in s:
+            raise ValueError(f"Unsafe OverlayFS path containing delimiter: {s!r}")
+    return f"lowerdir={src},upperdir={upper},workdir={work},userxattr"
+
+
 def _clone_linux_overlayfs(src: Path, dst: Path) -> CloneResult | None:
     """Attempt an O(1) unprivileged kernel OverlayFS mount (Linux 5.13+, ``userxattr``).
 
     Creates sibling ``.upper`` and ``.work`` directories next to ``dst``.
-    Returns ``None`` if unavailable or unprivileged mount is denied.
+    Returns ``None`` if unavailable, unsafe delimiters are present, or mount is denied.
     """
     if not sys.platform.startswith("linux") or shutil.which("mount") is None:
         return None
     upper = dst.parent / f".{dst.name}.upper"
     work = dst.parent / f".{dst.name}.work"
+    try:
+        opts = _build_overlayfs_opts(src, upper, work)
+    except ValueError:
+        return None
     t0 = time.perf_counter()
     try:
         dst.mkdir(parents=True, exist_ok=True)
         upper.mkdir(parents=True, exist_ok=True)
         work.mkdir(parents=True, exist_ok=True)
-        opts = f"lowerdir={src},upperdir={upper},workdir={work},userxattr"
         proc = subprocess.run(
-            ["mount", "-t", "overlay", "overlay", "-o", opts, str(dst)],
+            ["mount", "-t", "overlay", "overlay", "-o", opts, "--", str(dst)],
             capture_output=True,
             text=False,
         )
@@ -245,25 +325,16 @@ def atomic_swap_dirs(path_a: Path, path_b: Path) -> None:
     Intended strictly for headless CI / evaluation sandboxes; interactive shells
     and inode-bound file watchers (``inotify``) retain the old directory inode.
     """
+    _check_no_nul(path_a)
+    _check_no_nul(path_b)
     a_bytes = os.fsencode(path_a)
     b_bytes = os.fsencode(path_b)
-    libc = ctypes.CDLL(None, use_errno=True)
 
     if sys.platform == "darwin":
-        renamex_np = libc.renamex_np
-        renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        renamex_np.restype = ctypes.c_int
+        renamex_np = _get_renamex_np_fn()
         rc = renamex_np(a_bytes, b_bytes, RENAME_SWAP)
     elif sys.platform.startswith("linux"):
-        renameat2 = libc.renameat2
-        renameat2.argtypes = [
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_uint,
-        ]
-        renameat2.restype = ctypes.c_int
+        renameat2 = _get_renameat2_fn()
         rc = renameat2(AT_FDCWD, a_bytes, AT_FDCWD, b_bytes, RENAME_EXCHANGE)
     else:
         raise NotImplementedError(f"atomic_swap_dirs unsupported on {sys.platform}")
@@ -282,6 +353,8 @@ def cow_clone_tree(
     """Clone ``src`` directory tree into non-existent ``dst`` using OS CoW."""
     src_path = Path(src)
     dst_path = Path(dst)
+    _check_no_nul(src_path)
+    _check_no_nul(dst_path)
 
     if not src_path.exists():
         raise FileNotFoundError(f"Source directory does not exist: {src_path}")

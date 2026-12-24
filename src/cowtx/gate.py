@@ -19,6 +19,8 @@ HARNESS_EXACT_NAMES = frozenset(
         "pytest.ini",
         "setup.cfg",
         "tox.ini",
+        "sitecustomize.py",
+        "usercustomize.py",
     }
 )
 
@@ -48,11 +50,37 @@ def _is_harness_config(rel_path: str) -> bool:
     name = Path(posix).name.lower()
     if name in HARNESS_EXACT_NAMES:
         return True
-    if name.startswith("jest.config."):
+    if name.endswith(".pth"):
+        return True
+    if name.startswith(("jest.config.", "vitest.config.")):
         return True
     if posix.startswith(".github/workflows/"):
         return True
     return False
+
+
+def _cargo_test_section_changed(base_file: Path, fork_file: Path) -> bool:
+    def extract(path: Path) -> str:
+        if not path.exists():
+            return ""
+        text = path.read_text(encoding="utf-8", errors="replace")
+        lines: list[str] = []
+        in_test = False
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                in_test = (
+                    stripped.startswith("[dev-dependencies")
+                    or stripped.startswith("[[test]]")
+                )
+                if in_test:
+                    lines.append(stripped)
+                continue
+            if in_test:
+                lines.append(line)
+        return "\n".join(lines)
+
+    return extract(base_file) != extract(fork_file)
 
 
 def _pyproject_pytest_section_changed(base_file: Path, fork_file: Path) -> bool:
@@ -115,6 +143,9 @@ def check_tier2_harness_guard(
         if name == "package.json":
             if _package_json_test_script_changed(base_snapshot / rel, fork_path / rel):
                 return f"Harness guard rejected edit to scripts.test in '{rel}'"
+        if name == "cargo.toml":
+            if _cargo_test_section_changed(base_snapshot / rel, fork_path / rel):
+                return f"Harness guard rejected edit to test/dev-dependencies in '{rel}'"
 
     return None
 
@@ -276,7 +307,9 @@ def run_tier1_inverted_base_tests(
                 target.unlink()
 
         env = os.environ.copy()
-        env["PYTEST_ADDOPTS"] = ""
+        env.pop("PYTEST_ADDOPTS", None)
+        env.pop("PYTHONSTARTUP", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
 
         proc = subprocess.run(
             verify_cmd,
@@ -398,7 +431,8 @@ def run_tier3_mutation_gate(
 
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["PYTEST_ADDOPTS"] = ""
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTHONSTARTUP", None)
 
     try:
         for rel, mutated_src in mutants:

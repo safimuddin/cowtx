@@ -134,6 +134,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_mcp = sub.add_parser("mcp", help="Run stdio JSON-RPC 2.0 MCP server.")
     p_mcp.add_argument("--repo", default=".", help="Path to target repository.")
+    p_mcp.add_argument(
+        "--allow-caller-verify-cmd",
+        action="store_true",
+        help="Allow MCP clients to pass arbitrary verify_cmd strings (disabled by default).",
+    )
 
     p_hook = sub.add_parser("hook", help="Agent lifecycle hook adapters.")
     hook_sub = p_hook.add_subparsers(dest="hook_command", required=True)
@@ -340,7 +345,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "mcp":
-        run_stdio_server(repo_root)
+        run_stdio_server(
+            repo_root,
+            allow_caller_verify_cmd=args.allow_caller_verify_cmd,
+        )
         return 0
 
     print(f"Unknown command: {args.command}", file=sys.stderr)

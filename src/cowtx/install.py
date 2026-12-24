@@ -3,22 +3,50 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
+import tempfile
+import tomllib
 from pathlib import Path
 
 BEGIN_MARKER = "# BEGIN cowtx-managed"
 END_MARKER = "# END cowtx-managed"
 
 
-def _resolve_cowtx_command() -> tuple[str, list[str], str]:
-    """Return ``(exe, base_args, shell_prefix)`` for invoking ``cowtx``."""
+def _resolve_cowtx_command(project_root: Path | None = None) -> tuple[str, list[str], str]:
+    """Return ``(exe, base_args, shell_prefix)`` for invoking ``cowtx``.
+
+    Refuses relative paths and executables located inside ``project_root``.
+    """
     exe = shutil.which("cowtx")
     if exe:
-        return exe, ["mcp"], exe
-    py = sys.executable
+        resolved = Path(exe).resolve()
+        in_project = (
+            project_root is not None
+            and resolved.is_relative_to(project_root.resolve())
+        )
+        if os.path.isabs(exe) and not in_project:
+            return str(resolved), ["mcp"], str(resolved)
+    py = str(Path(sys.executable).resolve())
     return py, ["-m", "cowtx", "mcp"], f"{py} -m cowtx"
+
+
+def _atomic_write_text(path: Path, content: str, *, validator=None) -> None:
+    """Validate rendered config and atomically promote via sibling temp file + ``os.replace``."""
+    if validator is not None:
+        validator(content)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".cowtx-cfg-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(content)
+        os.replace(tmp_name, path)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
 
 
 def _load_json(path: Path) -> dict[str, object]:
@@ -35,8 +63,7 @@ def _write_json(path: Path, data: dict[str, object], dry_run: bool) -> None:
     if dry_run:
         print(f"[dry-run] write {path}\n{rendered}")
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(rendered, encoding="utf-8")
+    _atomic_write_text(path, rendered, validator=json.loads)
 
 
 def _hook_entry_matches(entry: object, suffix: str) -> bool:
@@ -58,7 +85,7 @@ def _install_claude(
     dry_run: bool,
     uninstall: bool,
 ) -> list[Path]:
-    exe, mcp_args, shell_prefix = _resolve_cowtx_command()
+    exe, mcp_args, shell_prefix = _resolve_cowtx_command(project_root)
     if global_scope:
         settings_path = Path.home() / ".claude" / "settings.json"
         mcp_path = Path.home() / ".claude.json"
@@ -160,8 +187,7 @@ def _install_codex(
     if dry_run:
         print(f"[dry-run] write {toml_path}\n{new_content}")
     else:
-        toml_path.parent.mkdir(parents=True, exist_ok=True)
-        toml_path.write_text(new_content, encoding="utf-8")
+        _atomic_write_text(toml_path, new_content, validator=tomllib.loads)
     return [toml_path]
 
 

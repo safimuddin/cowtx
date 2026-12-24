@@ -166,7 +166,9 @@ class Ledger:
             conn.close()
 
     def init_schema(self, repo_root: Path, state_root: Path) -> None:
-        """Create schema tables and seed initial metadata if absent."""
+        """Create schema tables, seed initial metadata if absent, and tighten DB perms to 0o600."""
+        import os
+
         with self.connect() as conn:
             with conn:
                 conn.executescript(_SCHEMA_SQL)
@@ -182,6 +184,10 @@ class Ledger:
                     "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)",
                     ("current_epoch", "0"),
                 )
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{self.db_path}{suffix}")
+            if p.exists() and not p.is_symlink():
+                os.chmod(p, 0o600)
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         with self.connect() as conn:

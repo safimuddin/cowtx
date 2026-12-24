@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TextIO
 
+from cowtx.cow import validate_identifier
 from cowtx.tx import TransactionManager
+
+MAX_HOOK_STDIN_BYTES = 4 * 1024 * 1024  # 4 MB
 
 
 def _resolve_repo_root(cwd: str | Path) -> Path:
@@ -23,10 +27,16 @@ def _resolve_repo_root(cwd: str | Path) -> Path:
 
 
 def _read_payload(stdin: TextIO) -> dict[str, object]:
-    raw = stdin.read().strip()
+    raw = stdin.read(MAX_HOOK_STDIN_BYTES + 1)
+    if len(raw.encode("utf-8", errors="replace")) > MAX_HOOK_STDIN_BYTES:
+        raise ValueError("Hook payload exceeds 4 MB limit")
+    raw = raw.strip()
     if not raw:
         return {}
-    return json.loads(raw)
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Hook payload must be a JSON object")
+    return data
 
 
 def handle_claude_worktree_create(
@@ -49,13 +59,15 @@ def handle_claude_worktree_create(
         repo_root = _resolve_repo_root(str(cwd))
 
         session_id = str(payload.get("session_id") or "session")
-        agent_id = (
+        raw_agent_id = (
             str(payload["name"])
             if payload.get("name")
             else str(payload["agent_id"])
             if payload.get("agent_id")
             else f"claude-{session_id[:8]}"
         )
+        agent_id = re.sub(r"[^a-zA-Z0-9_-]", "-", raw_agent_id)[:64] or "claude-agent"
+        validate_identifier(agent_id, "agent_id")
 
         tm = TransactionManager(repo_root)
         tm.init()
